@@ -1,0 +1,23 @@
+# Progress: short-lived notifications (DOM EVENTS) + IPv6 attach
+
+- [x] 1. utils/dom-observer.js: observer in active frame + top page, noise filter, notification flag; observeDom/observeMs on click, type, selectOption, smartFindElement
+- [x] 2. watchDom tool (start/read/stop, filter, since, frame, ring buffer 500, navigation notice); group `debug`
+- [x] 3. detectPageAlerts + hints-generator (navigation and click hints): fixed/z-index heuristic, *-enter*/*-appear* classes
+- [x] 4. analyzePage diff: diff.alerts.added/removed + counts in summary
+- [x] 5. browser-manager (both): 127.0.0.1 first, then ::1; request timeout now really aborts (setTimeout without handler never did)
+- [x] 6. click.waitAfter: decision A, implemented, default 0, descriptions fixed
+- [x] README (params, DOM EVENTS, watchDom, alerts, diff, tool count 71, ENABLED_TOOLS)
+- [x] Verification
+  - [x] npm run build
+  - [x] e2e: toast appeared (+817ms) + removed (+3318ms) after click, notification line
+  - [x] e2e: toast in iframe; toast raised in the top page by an iframe button (labelled "top page")
+  - [x] e2e: no-op click, overhead 2.6 s with observeMs 3000
+  - [x] e2e: 50 options give one summary line
+  - [x] e2e: analyzePage diff.alerts.added (fixed toast with hash class)
+  - [x] e2e: watchDom with a timer toast, filter, since last, stop
+  - [x] e2e: navigation during the window gives "partial" note, click ok
+  - [x] e2e: smartFindElement action with observeDom returns domEvents
+  - [x] e2e: second process attaches to Chrome listening on 127.0.0.1 only while localhost resolves to ::1 (old ECONNREFUSED not reproducible here: Node 22 falls back to IPv4 on this machine)
+  - [x] analyzePage benchmark: 43.8 KB / 388 elements vs 44.8 KB / 446 elements on HEAD with the same profile (Google variance, no regression; alerts empty)
+  - [ ] type/selectOption with observeDom: not covered by e2e (same wrapper as smartFindElement)
+- [ ] Live check on MTS DSP dev6 (SAVE without budget -> validation toast in DOM EVENTS)

@@ -49,28 +49,37 @@ const openPages = new Map();
 let lastPage = null;
 let chromeProcess = null;
 
+const DEVTOOLS_HOSTS = ['127.0.0.1', '::1'];
+
 // Helper function to get WebSocket endpoint from Chrome
 async function getChromeWebSocketEndpoint(port = CHROME_DEBUG_PORT, maxRetries = 10) {
   for (let i = 0; i < maxRetries; i++) {
-    try {
-      const response = await new Promise((resolve, reject) => {
-        const req = http.get(`http://localhost:${port}/json/version`, (res) => {
-          let data = '';
-          res.on('data', chunk => data += chunk);
-          res.on('end', () => resolve(data));
+    // Explicit IPv4 first: with Node 17+ "localhost" may resolve to ::1 while
+    // Chrome's --remote-debugging-port listens on 127.0.0.1 only. Chrome builds
+    // webSocketDebuggerUrl from the Host header, so the ws URL gets the same
+    // address. ::1 is a fallback for Chrome bound to IPv6.
+    for (const host of DEVTOOLS_HOSTS) {
+      try {
+        const response = await new Promise((resolve, reject) => {
+          const req = http.get({ host, port, path: '/json/version', family: host.includes(':') ? 6 : 4 }, (res) => {
+            let data = '';
+            res.on('data', chunk => data += chunk);
+            res.on('end', () => resolve(data));
+          });
+          req.on('error', reject);
+          req.setTimeout(1000, () => req.destroy(new Error('timeout')));
         });
-        req.on('error', reject);
-        req.setTimeout(1000);
-      });
 
-      const info = JSON.parse(response);
-      if (info.webSocketDebuggerUrl) {
-        return info.webSocketDebuggerUrl;
+        const info = JSON.parse(response);
+        if (info.webSocketDebuggerUrl) {
+          return info.webSocketDebuggerUrl;
+        }
+      } catch (err) {
+        // Try next address
       }
-    } catch (err) {
-      // Chrome might not be ready yet, wait and retry
-      await new Promise(resolve => setTimeout(resolve, 500));
     }
+    // Chrome might not be ready yet, wait and retry
+    await new Promise(resolve => setTimeout(resolve, 500));
   }
   throw new Error('Could not get Chrome WebSocket endpoint after multiple retries');
 }

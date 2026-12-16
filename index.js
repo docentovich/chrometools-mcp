@@ -77,6 +77,7 @@ import {
 // Import image processing utilities
 import {compareImages, processScreenshot} from './utils/image-processing.js';
 import {capture, withHiddenElements} from './utils/capture.js';
+import {observeAction, appendToResult, startDomObserver, readDomObserver, formatDomEvents, framesFor} from './utils/dom-observer.js';
 
 // Import CSS utilities
 import {filterCssStyles, CSS_CATEGORIES} from './utils/css-utils.js';
@@ -704,16 +705,44 @@ async function executeToolInternal(name, args) {
           preSnap = await getApomSnapshot(ctx);
         }
 
-        // Use shared click action handler
-        const clickResult = await executeClickAction(page, element, {
-          identifier,
-          screenshot: validatedArgs.screenshot,
-          skipNetworkWait: validatedArgs.skipNetworkWait,
-          networkWaitTimeout: validatedArgs.networkWaitTimeout,
-          waitForSelector: validatedArgs.waitForSelector,
-          waitTimeoutMs: validatedArgs.waitTimeoutMs,
-          waitForRouteChange: validatedArgs.waitForRouteChange
-        });
+        // DOM observer (toasts, inline errors): on by default with autoAnalyzeAfter.
+        // The window runs from the click start; the APOM delta below is taken right
+        // after the click, the observer keeps collecting until the window ends.
+        const observeDom = validatedArgs.observeDom != null ? validatedArgs.observeDom : !!validatedArgs.autoAnalyzeAfter;
+        let clickResult;
+        let finishObservation = null;
+        if (observeDom) {
+          let clickDone;
+          const clickFinished = new Promise(res => { clickDone = res; });
+          const obsStarted = observeAction({ page, ctx, enabled: true, observeMs: validatedArgs.observeMs }, async () => {
+            const r = await executeClickAction(page, element, {
+              identifier,
+              screenshot: validatedArgs.screenshot,
+              skipNetworkWait: validatedArgs.skipNetworkWait,
+              networkWaitTimeout: validatedArgs.networkWaitTimeout,
+              waitForSelector: validatedArgs.waitForSelector,
+              waitTimeoutMs: validatedArgs.waitTimeoutMs,
+              waitForRouteChange: validatedArgs.waitForRouteChange
+            });
+            if (validatedArgs.waitAfter > 0) await new Promise(res => setTimeout(res, validatedArgs.waitAfter));
+            clickResult = r;
+            clickDone();
+            return r;
+          });
+          await Promise.race([clickFinished, obsStarted]);
+          finishObservation = obsStarted;
+        } else {
+          clickResult = await executeClickAction(page, element, {
+            identifier,
+            screenshot: validatedArgs.screenshot,
+            skipNetworkWait: validatedArgs.skipNetworkWait,
+            networkWaitTimeout: validatedArgs.networkWaitTimeout,
+            waitForSelector: validatedArgs.waitForSelector,
+            waitTimeoutMs: validatedArgs.waitTimeoutMs,
+            waitForRouteChange: validatedArgs.waitForRouteChange
+          });
+          if (validatedArgs.waitAfter > 0) await new Promise(res => setTimeout(res, validatedArgs.waitAfter));
+        }
 
         // Post-click APOM delta: re-register new ids so callers can immediately
         // use them in follow-up click/type calls without an extra analyzePage call.
@@ -752,6 +781,15 @@ async function executeToolInternal(name, args) {
           }
         }
 
+        if (finishObservation) {
+          try {
+            const { domText } = await finishObservation;
+            appendToResult(clickResult, domText);
+          } catch (e) {
+            appendToResult(clickResult, `** DOM EVENTS ** unavailable (${e.message})`);
+          }
+        }
+
         return clickResult;
       };
 
@@ -787,12 +825,16 @@ async function executeToolInternal(name, args) {
           throw new Error(`Element not found: ${identifier}`);
         }
 
-        // Use shared type action handler
-        return await executeTypeAction(page, element, validatedArgs.text, {
-          identifier,
-          delay: validatedArgs.delay,
-          clearFirst: validatedArgs.clearFirst
-        });
+        // Use shared type action handler (optionally with a DOM observer around it)
+        const { result, domText } = await observeAction(
+          { page, ctx, enabled: !!validatedArgs.observeDom, observeMs: validatedArgs.observeMs },
+          () => executeTypeAction(page, element, validatedArgs.text, {
+            identifier,
+            delay: validatedArgs.delay,
+            clearFirst: validatedArgs.clearFirst
+          })
+        );
+        return appendToResult(result, domText);
       };
 
       // Execute with timeout
@@ -1820,11 +1862,15 @@ async function executeToolInternal(name, args) {
         throw new Error(`Element not found: ${identifier}`);
       }
 
-      // Use shared selectOption action handler
-      return await executeSelectOptionAction(page, element,
-        { value: validatedArgs.value, text: validatedArgs.text, index: validatedArgs.index },
-        { identifier }
+      // Use shared selectOption action handler (optionally with a DOM observer around it)
+      const { result: selectResult, domText } = await observeAction(
+        { page, ctx, enabled: !!validatedArgs.observeDom, observeMs: validatedArgs.observeMs },
+        () => executeSelectOptionAction(page, element,
+          { value: validatedArgs.value, text: validatedArgs.text, index: validatedArgs.index },
+          { identifier }
+        )
       );
+      return appendToResult(selectResult, domText);
     }
 
     if (name === "drag") {
@@ -2291,6 +2337,45 @@ async function executeToolInternal(name, args) {
           text: `${message}\nPage title: ${title}${titleNote}${viewportNote}${hintsText}${diagnosticsText}`
         }],
       };
+    }
+
+    if (name === "watchDom") {
+      const validatedArgs = schemas.WatchDomSchema.parse(args);
+      const page = await getLastOpenPage();
+      if (!global.__domWatches) global.__domWatches = new WeakMap(); // page -> { handle, startedAt, lastRead }
+      const watches = global.__domWatches;
+      const textResult = (text) => ({ content: [{ type: 'text', text }] });
+
+      if (validatedArgs.action === 'start') {
+        const prev = watches.get(page);
+        if (prev) await readDomObserver(prev.handle, { stop: true }).catch(() => {});
+        const ctx = await getTargetFrame(page);
+        const handle = await startDomObserver(framesFor(page, ctx, validatedArgs.frame || 'all'), { ring: true, maxEvents: 500 });
+        if (!handle.frames.length) {
+          throw new Error(`watchDom: could not install the observer (${handle.errors.join('; ')})`);
+        }
+        watches.set(page, { handle, startedAt: Date.now(), lastRead: 0 });
+        const where = handle.frames.map(f => f.label).join(' + ');
+        return textResult(`watchDom started (${where}${prev ? ', previous watch replaced' : ''}). Do the actions, then watchDom({action: "read"}) or watchDom({action: "stop"}).` +
+          (handle.errors.length ? `\nNote: ${handle.errors.join('; ')}` : ''));
+      }
+
+      const st = watches.get(page);
+      if (!st) {
+        return textResult('watchDom is not running on this tab. Call watchDom({action: "start"}) first.');
+      }
+      const stop = validatedArgs.action === 'stop';
+      const raw = await readDomObserver(st.handle, { stop });
+      if (stop) watches.delete(page);
+      if (validatedArgs.since === 'last' && st.lastRead) {
+        raw.events = raw.events.filter(e => e.t > st.lastRead);
+      }
+      const readAt = Date.now();
+      st.lastRead = readAt;
+      const fmt = formatDomEvents(raw, { startedAt: st.startedAt, filter: validatedArgs.filter, maxLines: 100 });
+      const header = `** DOM EVENTS (watch, ${((readAt - st.startedAt) / 1000).toFixed(1)}s since start${stop ? ', stopped' : ''}${validatedArgs.filter ? `, filter ${validatedArgs.filter}` : ''}) **`;
+      const body = fmt.eventCount === 0 ? [`${header} none`, ...fmt.lines] : [header, ...fmt.lines];
+      return textResult(body.join('\n'));
     }
 
     if (name === "listFrames") {
@@ -3305,8 +3390,12 @@ Start coding now.`;
           };
         } else {
         try {
-          const actionResult = await executeElementAction(page, bestMatch.selector, validatedArgs.action, ctx);
+          const { result: actionResult, dom } = await observeAction(
+            { page, ctx, enabled: !!validatedArgs.action.observeDom, observeMs: validatedArgs.action.observeMs },
+            () => executeElementAction(page, bestMatch.selector, validatedArgs.action, ctx)
+          );
           response.actionExecuted = actionResult;
+          if (dom) response.domEvents = dom.lines.length ? dom.lines : ['none'];
 
           // If screenshot was captured, add it to content
           if (actionResult && actionResult.screenshot) {
@@ -3528,14 +3617,28 @@ Start coding now.`;
         }
       }
 
+      // Alerts (toasts, errors, banners) are not APOM nodes; compare them by text.
+      const alertKey = (a) => `${a.type}|${a.text}`;
+      const prevAlerts = new Set((previous.alerts || []).map(alertKey));
+      const currAlerts = new Set((current.alerts || []).map(alertKey));
+      const alertsAdded = (current.alerts || []).filter(a => !prevAlerts.has(alertKey(a)));
+      const alertsRemoved = (previous.alerts || []).filter(a => !currAlerts.has(alertKey(a)));
+      const alerts = (alertsAdded.length || alertsRemoved.length) ? {
+        added: alertsAdded.length ? alertsAdded : undefined,
+        removed: alertsRemoved.length ? alertsRemoved : undefined
+      } : undefined;
+
       return {
         added: added.length > 0 ? added : undefined,
         removed: removed.length > 0 ? removed : undefined,
         changed: changed.length > 0 ? changed : undefined,
+        alerts,
         summary: {
           addedCount: added.length,
           removedCount: removed.length,
-          changedCount: changed.length
+          changedCount: changed.length,
+          alertsAddedCount: alertsAdded.length,
+          alertsRemovedCount: alertsRemoved.length
         }
       };
     }

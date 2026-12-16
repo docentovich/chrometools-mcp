@@ -251,6 +251,11 @@ function buildAPOMTree(interactiveOnly = true, viewportOnly = false, portalOpts 
       addAlert('notification', text, 'toast');
     });
 
+    // 5b. Overlay notices without semantic markup (styled-components hash classes,
+    // react-transition-group *-enter/*-appear): fixed, above content, short text,
+    // no controls except a close button. Same rules in utils/hints-generator.js.
+    findOverlayNotices().forEach(n => addAlert('notification', n.text, n.source));
+
     // 6. SVG icons with warning colors - only for restriction/deactivated contexts
     const warningColors = ['#FF3B30', '#FAB32F', '#FFCC00', '#FF9500', '#F44336'];
     document.querySelectorAll('svg').forEach(svg => {
@@ -289,6 +294,75 @@ function buildAPOMTree(interactiveOnly = true, viewportOnly = false, portalOpts 
 
     // Return only if there are meaningful alerts
     return alerts.length > 0 ? alerts : undefined;
+  }
+
+  /**
+   * Overlay notices (toasts) found by layout, not by class names or ARIA.
+   * Keep in sync with findOverlayNoticesInPage in utils/hints-generator.js.
+   * @returns {Array<{text: string, source: string, el: Element}>}
+   */
+  function findOverlayNotices() {
+    const out = [];
+    if (!document.body) return out;
+    const vw = window.innerWidth || 1;
+    const vh = window.innerHeight || 1;
+    const CONTROL_SEL = 'a[href], button, input, select, textarea, [role="button"], [role="link"], [contenteditable="true"]';
+    const CHROME_SEL = 'header, nav, footer, [role="banner"], [role="navigation"], [role="contentinfo"], [role="menu"], [role="listbox"], [role="dialog"]';
+
+    function noticeText(el) {
+      return (el.innerText || '').replace(/\s*\n\s*/g, '\n').replace(/[ \t]+/g, ' ').trim();
+    }
+    function isCloseControl(c) {
+      const t = (c.innerText || c.getAttribute('aria-label') || c.getAttribute('title') || '').trim().toLowerCase();
+      return t.length <= 2 || /close|dismiss|закрыть|скрыть/.test(t);
+    }
+    function qualifies(el) {
+      if (!isVisibleForAlert(el)) return null;
+      if (el.closest(CHROME_SEL)) return null;
+      const r = el.getBoundingClientRect();
+      if (r.width > vw * 0.9 && r.height > vh * 0.3) return null;
+      const text = noticeText(el);
+      if (text.length < 10 || text.length > 300) return null;
+      const controls = el.querySelectorAll(CONTROL_SEL);
+      if (controls.length > 1) return null;
+      if (controls.length === 1 && !isCloseControl(controls[0])) return null;
+      return text;
+    }
+
+    // Fixed containers above content (cap the scan on huge pages).
+    const all = document.body.getElementsByTagName('*');
+    const limit = Math.min(all.length, 6000);
+    const fixed = [];
+    for (let i = 0; i < limit; i++) {
+      const el = all[i];
+      if (fixed.some(f => f.contains(el))) continue;
+      const cs = window.getComputedStyle(el);
+      if (cs.position !== 'fixed') continue;
+      const z = parseInt(cs.zIndex, 10);
+      if (isNaN(z) || z < 10) continue;
+      fixed.push(el);
+    }
+    for (const f of fixed) {
+      const text = qualifies(f);
+      if (text) { out.push({ text, source: 'positioned', el: f }); continue; }
+      // Toast stack: a fixed container holding several notices.
+      const kids = f.querySelectorAll(':scope > *, :scope > * > *');
+      for (const k of kids) {
+        if (out.some(o => o.el.contains(k))) continue;
+        const t = qualifies(k);
+        if (t) out.push({ text: t, source: 'positioned', el: k });
+      }
+    }
+
+    // react-transition-group classes (item-enter, fade-appear-active, ...)
+    document.querySelectorAll('[class*="-enter"], [class*="-appear"]').forEach(el => {
+      if (out.some(o => o.el.contains(el) || el.contains(o.el))) return;
+      const cls = typeof el.className === 'string' ? el.className : '';
+      if (!/(^|\s)[\w-]+-(enter|appear)(-active|-done)?(\s|$)/.test(cls)) return;
+      const text = qualifies(el);
+      if (text) out.push({ text, source: 'transition', el });
+    });
+    return out;
   }
 
   /**

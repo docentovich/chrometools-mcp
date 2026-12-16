@@ -2,6 +2,20 @@
 
 All notable changes to this project will be documented in this file.
 
+## [3.9.0] - 2026-12-17
+
+### Added
+- **DOM EVENTS after actions** - `click`, `type`, `selectOption` and `smartFindElement` actions accept `observeDom` / `observeMs` (default 3000, max 10000). A MutationObserver in the page and the active frame logs text that appeared or disappeared during the window (toasts, inline validation errors), with ms from the action start, even if it vanished before the response. Bulk inserts (dropdown options) collapse into one line, `Looks like a notification` marks short-lived or overlay text. On by default for `click({ autoAnalyzeAfter: true })`
+- **`watchDom`** - Manual DOM log for feedback not tied to one click (timer, network reply, Enter): `start` / `read` / `stop`, `filter`, `since: "last"`, `frame`
+
+### Changed
+- **Alert detection** - `analyzePage` alerts and click/navigation hints also find notices by layout: `position: fixed` above content with short text and no controls except a close button, and react-transition-group `*-enter*` / `*-appear*` classes (styled-components toasts without role or toast classes)
+- **`analyzePage({ diff: true })`** - `diff.alerts.added` / `diff.alerts.removed` and counts in `summary`
+- **`click.waitAfter`** - Now actually waits after the click (was ignored), default 0
+
+### Fixed
+- **Attach to Chrome when localhost resolves to ::1** - DevTools endpoint is requested on 127.0.0.1 first, then ::1; the 1 s request timeout now really aborts the request
+
 ## [3.8.0] - 2026-11-14
 
 ### Added

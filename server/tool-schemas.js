@@ -18,7 +18,7 @@ export const OpenBrowserSchema = z.object({
 export const ClickSchema = z.object({
   id: z.string().optional().describe("APOM element ID from analyzePage (e.g., 'button_45', 'link_7'). Mutually exclusive with selector."),
   selector: z.string().optional().describe("CSS selector for element to click. Mutually exclusive with id."),
-  waitAfter: z.number().optional().describe("Milliseconds to wait after click (default: 1500)"),
+  waitAfter: z.number().optional().describe("Extra milliseconds to wait after the click (default: 0)"),
   screenshot: z.boolean().optional().describe("Capture screenshot after click (default: false for performance)"),
   timeout: z.number().optional().describe("Maximum time to wait for operation in ms (default: 30000)"),
   skipNetworkWait: z.boolean().optional().describe("Skip waiting for network requests (default: false). Use for forms with long-polling/WebSockets to avoid timeouts."),
@@ -27,6 +27,8 @@ export const ClickSchema = z.object({
   waitTimeoutMs: z.number().optional().describe("Timeout for waitForSelector in ms (default: 2000)."),
   waitForRouteChange: z.boolean().optional().describe("For SPAs (React Router etc.): after click, wait for location.pathname+search to change relative to before. Surfaces 'routeChanged:true/false' so success means the view actually navigated, not just that the click was delivered. Does not fail the click on timeout. For content that renders without a URL change, prefer waitForSelector."),
   autoAnalyzeAfter: z.boolean().optional().describe("After click, automatically diff APOM state and append a delta to the result: '+N appeared: id1:\"text\", id2:\"text\"'. New ids are re-registered so callers can use them directly in the next click/type call without an extra analyzePage. Use for dropdowns and menus that reveal new options on click."),
+  observeDom: z.boolean().optional().describe("Watch the DOM during the action and append '** DOM EVENTS **': text nodes that appeared/disappeared (toasts, inline errors) with ms from the action start, even if they vanished before the response. Catches non-interactive feedback that the APOM delta cannot see. Default: true when autoAnalyzeAfter is set, otherwise false."),
+  observeMs: z.number().optional().describe("Observation window in ms from the action start (default: 3000, max: 10000). Independent of waitAfter."),
 }).refine(data => (data.id && !data.selector) || (!data.id && data.selector), {
   message: "Either 'id' or 'selector' must be provided, but not both"
 });
@@ -38,6 +40,8 @@ export const TypeSchema = z.object({
   delay: z.number().optional().describe("Delay between keystrokes in ms (default: 30)"),
   clearFirst: z.boolean().optional().describe("Clear field before typing (default: true)"),
   timeout: z.number().optional().describe("Maximum time to wait for operation in ms (default: 30000)"),
+  observeDom: z.boolean().optional().describe("Watch the DOM during the action and append '** DOM EVENTS **': text nodes that appeared/disappeared (toasts, inline errors) with ms from the action start, even if they vanished before the response. Catches non-interactive feedback that the APOM delta cannot see. Default: false."),
+  observeMs: z.number().optional().describe("Observation window in ms from the action start (default: 3000, max: 10000). Independent of waitAfter."),
 }).refine(data => (data.id && !data.selector) || (!data.id && data.selector), {
   message: "Either 'id' or 'selector' must be provided, but not both"
 });
@@ -78,6 +82,8 @@ export const SelectOptionSchema = z.object({
   value: z.string().optional().describe("Value of option to select (option's value attribute)"),
   text: z.string().optional().describe("Text content of option to select"),
   index: z.number().min(0).optional().describe("Index of option to select (0-based)"),
+  observeDom: z.boolean().optional().describe("Watch the DOM during the action and append '** DOM EVENTS **': text nodes that appeared/disappeared (toasts, inline errors) with ms from the action start, even if they vanished before the response. Catches non-interactive feedback that the APOM delta cannot see. Default: false."),
+  observeMs: z.number().optional().describe("Observation window in ms from the action start (default: 3000, max: 10000). Independent of waitAfter."),
 }).refine(data => (data.id && !data.selector) || (!data.id && data.selector), {
   message: "Either 'id' or 'selector' must be provided, but not both"
 });
@@ -183,6 +189,13 @@ export const NavigateToSchema = z.object({
 });
 
 export const ListFramesSchema = z.object({});
+
+export const WatchDomSchema = z.object({
+  action: z.enum(['start', 'read', 'stop']).describe("start: install a DOM observer on the current tab; read: return the log so far (keeps watching); stop: return the log and remove the observer"),
+  filter: z.string().optional().describe("Only events whose text contains this substring (case-insensitive), or /regex/"),
+  since: z.enum(['start', 'last']).optional().describe("For read/stop: 'start' (default) returns everything since start, 'last' only events after the previous read"),
+  frame: z.enum(['all', 'active', 'top']).optional().describe("For start: which frames to watch (default: all = active frame + top page)"),
+});
 
 export const SwitchFrameSchema = z.object({
   frameUrl: z.string().optional().describe("Substring matched against each frame's URL (e.g. 'app.example.com'). Selects the first matching frame, including cross-origin iframes (resolved via CDP, so Same-Origin Policy does not block access). Mutually exclusive with frameSelector."),
@@ -440,6 +453,8 @@ export const SmartFindElementSchema = z.object({
     })).optional().describe("Styles to apply (required for 'setStyles' action)"),
     screenshot: z.boolean().optional().describe("Capture screenshot after action (default: false)"),
     waitAfter: z.number().optional().describe("Wait time in ms after action"),
+    observeDom: z.boolean().optional().describe("Watch the DOM during the action and append '** DOM EVENTS **': text nodes that appeared/disappeared (toasts, inline errors) with ms from the action start, even if they vanished before the response. Catches non-interactive feedback that the APOM delta cannot see. Default: false."),
+    observeMs: z.number().optional().describe("Observation window in ms from the action start (default: 3000, max: 10000). Independent of waitAfter."),
   }).optional().describe("Optional action to perform on the best matching element"),
 });
 

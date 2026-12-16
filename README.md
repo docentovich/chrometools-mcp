@@ -222,12 +222,12 @@ The Chrome Extension is **required** for scenario recording and other advanced f
   - [Chrome Extension Setup](#chrome-extension-setup)
 - [AI Optimization Features](#ai-optimization-features)
 - [Scenario Recorder](#scenario-recorder) - Visual UI-based recording with smart optimization
-- [Available Tools](#available-tools) - **70 Tools Total**
+- [Available Tools](#available-tools) - **71 Tools Total**
   - [AI-Powered Tools](#ai-powered-tools) - smartFindElement, analyzePage, getElementDetails, findElementsByText
   - [Core Tools](#1-core-tools) - ping, openBrowser
   - [Interaction Tools](#2-interaction-tools) - click, type, scrollTo, selectOption, selectFromGroup, drag, scrollHorizontal
   - [Inspection Tools](#3-inspection-tools) - getComputedCss, getFontReport, getBoxModel, screenshot, saveScreenshot
-  - [Advanced Tools](#4-advanced-tools) - executeScript, getConsoleLogs, listNetworkRequests, getNetworkRequest, filterNetworkRequests, hover, pressKey, setStyles, setViewport, getViewport, navigateTo
+  - [Advanced Tools](#4-advanced-tools) - executeScript, getConsoleLogs, listNetworkRequests, getNetworkRequest, filterNetworkRequests, watchDom, hover, pressKey, setStyles, setViewport, getViewport, navigateTo
   - [Tab Management Tools](#5-tab-management-tools) - resetBrowser, listTabs, switchTab
   - [Frame Tools](#5a-frame-tools-iframe-automation) - listFrames, switchFrame (cross-origin iframe automation)
   - [Credential Vault](#5b-credential-vault-saved-passwords) - typeCredential, listCredentials (log in without passing passwords through the AI)
@@ -364,6 +364,7 @@ executeScenario({ name: "login_flow", parameters: { email: "user@test.com" } })
   - `description` (required): Natural language (e.g., "login button", "email field")
   - `maxResults` (optional): Max candidates to return (default: 5)
   - `minConfidence` (optional): Confidence threshold (0–1, default **0.6**) for auto-executing `action`. If the best match scores below this — or is too close to the runner-up — the action is **skipped** and candidates are returned with an `actionSkipped` reason instead. Prevents auto-clicking the wrong control (e.g. a primary form submit when you asked for a menu item). Lower it to act on weaker matches.
+  - `action` (optional): `{ type: "click" | "type" | "scrollTo" | "screenshot" | "hover" | "setStyles", text?, styles?, screenshot?, waitAfter?, observeDom?, observeMs? }` executed on the best match. With `observeDom: true` the response gets a `domEvents` array (same lines as `click` DOM EVENTS).
 - **Candidate coverage**: besides `button`/`input`/`a`/`[role=button]`, also considers `[onclick]`, `[role=menuitem]`, `[role=tab]`, and links inside `nav`/`[role=navigation]`/`[role=menu]` — so menu items rendered as `div`/`span[onclick]` are found. Scoring penalizes candidates whose text doesn't match the description and rewards navigation/menu context.
 - **Use case**: When you don't know the exact selector
 - **Returns**: Ranked candidates with confidence scores, selectors, and reasoning
@@ -413,7 +414,9 @@ executeScenario({ name: "login_flow", parameters: { email: "user@test.com" } })
   - `useLegacyFormat` (optional): Return legacy format instead of APOM (default: false - APOM is the default)
   - `registerElements` (optional): Auto-register elements for ID-based usage (default: true)   - `groupBy` (optional): 'type' or 'flat' - how to group elements (default: 'type')
   - `includePortals` (optional): Include contents of React Portal containers — menus, tooltips, popovers rendered outside the main React root (default: `true`). Without this, items inside dropdown popups (e.g. action menus in MTS-like apps) are invisible to `analyzePage`.
+  - `diff` (optional): Return only the changes since the previous `analyzePage` of the same URL: `diff.added`, `diff.removed`, `diff.changed` (interactive elements) and `diff.alerts.added` / `diff.alerts.removed` (toasts, errors, banners compared by text). Non-interactive text outside alerts is not diffed; use `click({ observeDom: true })` or `watchDom` for it.
   - `portalSelectors` (optional): Array of CSS selectors for portal root containers. Default: `['#modal-root', '#menu-popup-root', '#tooltip-root', '#popover-root', '[data-portal]']`. Override when the app uses different portal element ids.
+  - **Alerts**: `alerts` lists errors, warnings and notifications: `role="alert"`, `aria-live="assertive"`, error/warning/toast classes, plus notices found by layout: a visible element that is `position: fixed` (or inside a fixed container) with z-index >= 10, text of 10-300 characters and no controls except a close button, and elements with react-transition-group classes (`*-enter*`, `*-appear*`). Header, nav, footer, menus and dialogs are excluded.
   - **In-tree popup heuristic**: when `includePortals` is enabled (default), `analyzePage` also detects "in-tree portal" patterns — popups rendered inside a 0-height inline wrapper and absolute-positioned out of it (Popper, Tippy, FloatingUI, custom contextMenu implementations). Without this, popup items live inside an `offsetHeight: 0` wrapper that `isVisible` drops, making the whole popup subtree invisible to `analyzePage`. - **Why better than screenshot**:
   - Shows actual data (form values, validation errors) not just visual
   - Uses 2-5k tokens vs screenshot 5-10k tokens
@@ -520,7 +523,7 @@ Click an element with optional result screenshot. **PREFERRED**: Use APOM ID fro
   - `id` (optional): APOM element ID from analyzePage (e.g., `"button_45"`, `"link_7"`). **Preferred over selector.**
   - `selector` (optional): CSS selector. Use when APOM ID is not available.
   - ⚠️ Either `id` OR `selector` required (mutually exclusive)
-  - `waitAfter` (optional): Wait time in ms (default: 1500)
+  - `waitAfter` (optional): Extra wait in ms after the click (default: 0)
   - `screenshot` (optional): Capture screenshot (default: false for performance) ⚡
   - `timeout` (optional): Max operation time in ms (default: 30000)
   - `skipNetworkWait` (optional): Skip waiting for network requests (default: false). **Use for pages with continuous long-polling to get instant response.**
@@ -529,6 +532,20 @@ Click an element with optional result screenshot. **PREFERRED**: Use APOM ID fro
   - `waitTimeoutMs` (optional): Timeout for `waitForSelector` in ms (default: 2000). On timeout the click still succeeds but the result text reports `⚠️ WAIT_TIMEOUT`.
   - `waitForRouteChange` (optional): For SPAs (React Router etc.). After the click, waits for `location.pathname + location.search` to change relative to before, then reports `Route changed: "/a" → "/b"` or `⚠️ ROUTE_UNCHANGED`. Because SPAs navigate via `history.pushState`, plain network diagnostics may not register the navigation — this makes "success" mean the view actually changed, not just that the click was delivered. Never fails the click on timeout. For view changes that don't alter the URL, use `waitForSelector` instead.
   - `autoAnalyzeAfter` (optional): After click, automatically diff APOM and append the delta to the result text (e.g. `+3 appeared: button_42:"Статистика", button_43:"Настройки", link_44:"Удалить"`). New element ids are pre-registered so the next `click({ id })`/`type({ id })` call works **without an extra `analyzePage`**. Designed for the dropdown/menu pattern: one MCP call instead of three.
+  - `observeDom` (optional): Watch the DOM during the action and append `** DOM EVENTS **` (see below). Default: `true` when `autoAnalyzeAfter` is set, otherwise `false`.
+  - `observeMs` (optional): Observation window in ms from the action start (default: 3000, max: 10000). Independent of `waitAfter`.
+- **DOM EVENTS**: the APOM delta only sees interactive elements and is taken once right after the click. Toasts and inline validation messages are plain text nodes that often appear 0.5-1 s later and disappear after 2-4 s. With `observeDom` a MutationObserver is installed in the page (and in the active frame) before the click and collects text that appeared or disappeared during `observeMs`, even if it is already gone:
+  ```
+  ** DOM EVENTS (3000ms) **
+  +887ms appeared [div.item-enter.sc-gXfVtv, no role, fixed] "Ошибка валидации / Бюджет Рекламодателя обязательно к заполнению"
+  +3420ms removed  [div.item-exit.sc-gXfVtv, no role, fixed] "Ошибка валидации / Бюджет Рекламодателя обязательно к заполнению"
+  Looks like a notification: "Ошибка валидации / ..." (appeared +887ms, gone +3420ms)
+  ```
+  - Only top-most added nodes with visible text are listed; `script/style/svg` are ignored; repeated texts are merged (`x2`).
+  - Bulk inserts (a dropdown with 50 options) collapse into one line `+50 elements in ul#list, first: "..."`; the options are in the APOM delta anyway.
+  - `Looks like a notification` marks text that appeared and disappeared within the window, is positioned over content (`fixed`, or `absolute` with z-index >= 10), or has transition/notification classes (`enter`, `exit`, `appear`, `toast`, `snack`, `notif`, `message`, `alert`).
+  - If the click navigates, the result says `page navigated during observation, events partial`; the click itself does not fail.
+  - The click response takes up to `observeMs` longer. `** DOM EVENTS (3000ms) ** none` means nothing with text changed.
 - **Use case**: Buttons, links, form submissions, Django admin forms
 - **Returns**: Confirmation text + optional screenshot + network diagnostics
 - **Performance**: 2-10x faster without screenshot, instant with skipNetworkWait
@@ -563,6 +580,8 @@ Type text into input fields with optional clearing and typing delay. **PREFERRED
   - `delay` (optional): Delay between keystrokes in ms (default: 30)
   - `clearFirst` (optional): Clear field first (default: true)
   - `timeout` (optional): Max operation time in ms (default: 30000). **Prevents infinite hangs on Django forms.**
+  - `observeDom` (optional): Watch the DOM during the action and append `** DOM EVENTS **` (see below). Default: `false`. Use when typing triggers validation messages or suggestions (see `click` DOM EVENTS).
+  - `observeMs` (optional): Observation window in ms from the action start (default: 3000, max: 10000). Independent of `waitAfter`.
 - **Use case**: Filling forms, search boxes, text inputs, Django admin forms
 - **Returns**: Confirmation text
 - **Example**:
@@ -591,6 +610,8 @@ Select option in dropdown (HTML select elements). **PREFERRED**: Use APOM ID fro
   - `value` (optional): Option value attribute (priority 1)
   - `text` (optional): Option text content (priority 2)
   - `index` (optional): Option index, 0-based (priority 3)
+  - `observeDom` (optional): Watch the DOM during the action and append `** DOM EVENTS **` (see below). Default: `false` (see `click` DOM EVENTS).
+  - `observeMs` (optional): Observation window in ms from the action start (default: 3000, max: 10000). Independent of `waitAfter`.
 - **Use case**: Form dropdowns, filtering, selection menus
 - **Returns**: Selected option details (value, text, index)
 - **Selection priority**: If multiple parameters specified, tries value → text → index
@@ -799,6 +820,23 @@ Filter requests by URL pattern with full details.
 1. `listNetworkRequests()` - see all requests (compact)
 2. `getNetworkRequest({ requestId: "..." })` - inspect specific request
 3. `filterNetworkRequests({ urlPattern: "api/..." })` - get all matching requests with details
+
+##### watchDom
+Log DOM text changes on the current tab over time: what appeared and what disappeared, with timestamps, even if it is already gone when you read. For feedback that is not tied to a single click: a timer, a network reply, the Enter key, a sequence of actions. For one click use `click({ observeDom: true })`.
+- **Parameters**:
+  - `action` (required): `"start"` installs the observer (a repeated start replaces it); `"read"` returns the log and keeps watching; `"stop"` returns the log and removes the observer
+  - `filter` (optional): only events whose text contains this substring (case-insensitive), or `/regex/`
+  - `since` (optional, read/stop): `"start"` (default) all events, `"last"` only events after the previous read
+  - `frame` (optional, start): `"all"` (default: active frame + top page), `"active"`, `"top"`
+- **Returns**: lines in the same format as `click` DOM EVENTS (ms counted from `start`), plus `Looks like a notification` lines. Buffer: last 500 events.
+- **After navigation** the observer is gone; `read` says `page navigated during observation` instead of returning an empty log.
+- **Example**:
+  ```javascript
+  watchDom({ action: "start" })
+  pressKey({ key: "Enter" })
+  watchDom({ action: "read", filter: "ошибк" })
+  watchDom({ action: "stop" })
+  ```
 
 #### hover
 Simulate mouse hover over element. **PREFERRED**: Use APOM ID from `analyzePage` for reliable targeting.
@@ -1833,13 +1871,13 @@ Each tool definition is sent to the AI in every request, consuming context token
 | `core` | Basic tools & tabs | `ping`, `openBrowser`, `executeScript`, `navigateTo`, `resetBrowser`, `listTabs`, `switchTab` (7) |
 | `interaction` | User interaction, frames & credentials | `click`, `type`, `scrollTo`, `waitForElement`, `hover`, `selectOption`, `selectFromGroup`, `drag`, `scrollHorizontal`, `switchFrame`, `listFrames`, `typeCredential`, `listCredentials`, `pressKey`, `executeModelAction` (15) |
 | `inspection` | Page inspection | `getComputedCss`, `getBoxModel`, `screenshot`, `saveScreenshot`, `getFontReport` (5) |
-| `debug` | Debugging & network | `getConsoleLogs`, `listNetworkRequests`, `getNetworkRequest`, `filterNetworkRequests` (4) |
+| `debug` | Debugging & network | `getConsoleLogs`, `listNetworkRequests`, `getNetworkRequest`, `filterNetworkRequests`, `watchDom` (5) |
 | `advanced` | Page analysis & AI | `setStyles`, `setViewport`, `getViewport`, `smartFindElement`, `analyzePage`, `getElementDetails`, `findElementsByText` (7) |
 | `recorder` | Scenario recording | `enableRecorder`, `startRecording`, `stopRecording`, `getRecorderState`, `saveScenario`, `executeScenario`, `listScenarios`, `searchScenarios`, `getScenarioInfo`, `deleteScenario`, `exportScenarioAsCode`, `appendScenarioToFile`, `generatePageObject` (13) |
 | `api` | API / Swagger | `loadSwagger`, `generateApiModels` (2) |
 | `figma` | Figma integration | `getFigmaFrame`, `compareFigmaToElement`, `getFigmaSpecs`, `parseFigmaUrl`, `listFigmaPages`, `searchFigmaFrames`, `getFigmaComponents`, `getFigmaStyles`, `getFigmaColorPalette`, `convertFigmaToCode`, `getFigmaNodeTree`, `compareFigmaSpecs`, `prefetchFigma`, `importFigmaCache`, `importFigmaRender`, `figmaCacheStatus`, `figmaCacheClear` (17) |
 
-**Total:** 70 tools
+**Total:** 71 tools
 
 **Configuration:**
 
@@ -2052,12 +2090,12 @@ npx @modelcontextprotocol/inspector node index.js
 
 ## Features
 
-- **70 Tools**: Complete toolkit for browser automation (including model-based interaction system)
+- **71 Tools**: Complete toolkit for browser automation (including model-based interaction system)
   - Core: ping, openBrowser, executeScript, navigateTo, resetBrowser, listTabs, switchTab
   - Interaction: click, type, scrollTo, waitForElement, hover, pressKey, selectOption, selectFromGroup, drag, scrollHorizontal, executeModelAction
   - Frames & credentials: switchFrame, listFrames, typeCredential, listCredentials
   - Inspection: getComputedCss, getBoxModel, getFontReport, screenshot, saveScreenshot
-  - Debug: getConsoleLogs, listNetworkRequests, getNetworkRequest, filterNetworkRequests
+  - Debug: getConsoleLogs, listNetworkRequests, getNetworkRequest, filterNetworkRequests, watchDom
   - Advanced: setStyles, setViewport, getViewport
   - AI-Powered: smartFindElement, analyzePage, getElementDetails (with children analysis), findElementsByText
   - Recorder: enableRecorder, startRecording, stopRecording, getRecorderState, saveScenario, executeScenario, listScenarios, searchScenarios, getScenarioInfo, deleteScenario, exportScenarioAsCode, appendScenarioToFile, generatePageObject

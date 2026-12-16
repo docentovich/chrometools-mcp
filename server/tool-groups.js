@@ -15,7 +15,8 @@ export const toolGroups = {
     'getConsoleLogs',
     'listNetworkRequests',
     'getNetworkRequest',
-    'filterNetworkRequests'
+    'filterNetworkRequests',
+    'watchDom'
   ],
 
   advanced: [

@@ -4,13 +4,80 @@
  */
 
 /**
+ * Overlay notices (toasts) found by layout, not by class names or ARIA:
+ * fixed and above content (z-index >= 10) or react-transition-group
+ * *-enter/*-appear classes, text 10-300 chars, no controls except a close
+ * button. Runs in the page (passed as source to page.evaluate).
+ * Keep in sync with findOverlayNotices in pom/apom-tree-converter.js.
+ */
+function findOverlayNoticesInPage() {
+  const out = [];
+  if (!document.body) return out;
+  const vw = window.innerWidth || 1;
+  const vh = window.innerHeight || 1;
+  const CONTROL_SEL = 'a[href], button, input, select, textarea, [role="button"], [role="link"], [contenteditable="true"]';
+  const CHROME_SEL = 'header, nav, footer, [role="banner"], [role="navigation"], [role="contentinfo"], [role="menu"], [role="listbox"], [role="dialog"]';
+  const visible = (el) => {
+    if (el.offsetWidth === 0 || el.offsetHeight === 0) return false;
+    const st = window.getComputedStyle(el);
+    return st.display !== 'none' && st.visibility !== 'hidden' && st.opacity !== '0';
+  };
+  const noticeText = (el) => (el.innerText || '').replace(/\s*\n\s*/g, '\n').replace(/[ \t]+/g, ' ').trim();
+  const isCloseControl = (c) => {
+    const t = (c.innerText || c.getAttribute('aria-label') || c.getAttribute('title') || '').trim().toLowerCase();
+    return t.length <= 2 || /close|dismiss|закрыть|скрыть/.test(t);
+  };
+  const qualifies = (el) => {
+    if (!visible(el) || el.closest(CHROME_SEL)) return null;
+    const r = el.getBoundingClientRect();
+    if (r.width > vw * 0.9 && r.height > vh * 0.3) return null;
+    const text = noticeText(el);
+    if (text.length < 10 || text.length > 300) return null;
+    const controls = el.querySelectorAll(CONTROL_SEL);
+    if (controls.length > 1) return null;
+    if (controls.length === 1 && !isCloseControl(controls[0])) return null;
+    return text;
+  };
+  const all = document.body.getElementsByTagName('*');
+  const limit = Math.min(all.length, 6000);
+  const fixed = [];
+  for (let i = 0; i < limit; i++) {
+    const el = all[i];
+    if (fixed.some(f => f.contains(el))) continue;
+    const cs = window.getComputedStyle(el);
+    if (cs.position !== 'fixed') continue;
+    const z = parseInt(cs.zIndex, 10);
+    if (isNaN(z) || z < 10) continue;
+    fixed.push(el);
+  }
+  for (const f of fixed) {
+    const text = qualifies(f);
+    if (text) { out.push({ text, el: f }); continue; }
+    for (const k of f.querySelectorAll(':scope > *, :scope > * > *')) {
+      if (out.some(o => o.el.contains(k))) continue;
+      const t = qualifies(k);
+      if (t) out.push({ text: t, el: k });
+    }
+  }
+  document.querySelectorAll('[class*="-enter"], [class*="-appear"]').forEach(el => {
+    if (out.some(o => o.el.contains(el) || el.contains(o.el))) return;
+    const cls = typeof el.className === 'string' ? el.className : '';
+    if (!/(^|\s)[\w-]+-(enter|appear)(-active|-done)?(\s|$)/.test(cls)) return;
+    const text = qualifies(el);
+    if (text) out.push({ text, el });
+  });
+  return out;
+}
+const OVERLAY_NOTICES_SRC = findOverlayNoticesInPage.toString();
+
+/**
  * Generate hints after page navigation
  */
 export async function generateNavigationHints(page, url) {
   // Wait for SPA frameworks (Angular, React, Vue) to render after navigation
   await new Promise(resolve => setTimeout(resolve, 500));
 
-  return page.evaluate(() => {
+  return page.evaluate((overlaySrc) => {
     // Helper to get safe class selector (filters Tailwind special chars)
     function getSafeClassSelector(element) {
       if (!element.className || typeof element.className !== 'string') return null;
@@ -137,8 +204,10 @@ export async function generateNavigationHints(page, url) {
     }
 
     const alerts = document.querySelectorAll('.alert, [role="alert"], .notification, .message');
+    const seenNotices = new Set();
     alerts.forEach(alert => {
       if (alert.offsetWidth > 0) {
+        seenNotices.add(alert);
         hints.keyElements.push({
           type: 'notification',
           text: alert.textContent.trim().substring(0, 100),
@@ -146,9 +215,20 @@ export async function generateNavigationHints(page, url) {
         });
       }
     });
+    try {
+      const findOverlayNotices = (0, eval)('(' + overlaySrc + ')');
+      findOverlayNotices().forEach(n => {
+        if ([...seenNotices].some(a => a.contains(n.el) || n.el.contains(a))) return;
+        hints.keyElements.push({
+          type: 'notification',
+          text: n.text.substring(0, 100),
+          selector: getSafeClassSelector(n.el) || n.el.tagName.toLowerCase(),
+        });
+      });
+    } catch (e) { /* CSP may forbid eval; class-based detection above still works */ }
 
     return hints;
-  });
+  }, OVERLAY_NOTICES_SRC);
 }
 
 /**
@@ -158,7 +238,7 @@ export async function generateClickHints(page, selector) {
   // Wait a bit for any DOM changes
   await new Promise(resolve => setTimeout(resolve, 100));
 
-  return page.evaluate((clickedSelector) => {
+  return page.evaluate((clickedSelector, overlaySrc) => {
     // Helper to get safe class selector (filters Tailwind special chars)
     function getSafeClassSelector(element) {
       if (!element.className || typeof element.className !== 'string') return null;
@@ -233,6 +313,20 @@ export async function generateClickHints(page, selector) {
         });
       }
     });
+    // Toasts without semantic markup (fixed overlay, *-enter classes)
+    try {
+      const findOverlayNotices = (0, eval)('(' + overlaySrc + ')');
+      findOverlayNotices().forEach(n => {
+        if ([...alerts].some(a => a.offsetWidth > 0 && (a.contains(n.el) || n.el.contains(a)))) return;
+        const cls = typeof n.el.className === 'string' ? n.el.className : '';
+        hints.newElements.push({
+          type: 'alert',
+          text: n.text.substring(0, 100),
+          severity: /error|danger|invalid/i.test(cls + ' ' + n.text.substring(0, 40)) || /ошибк/i.test(n.text) ? 'error'
+            : /success|успешно/i.test(cls + ' ' + n.text.substring(0, 40)) ? 'success' : 'info',
+        });
+      });
+    } catch (e) { /* CSP may forbid eval */ }
 
     // Check for dropdowns, overlays, menus
     const overlaySelectors = [
@@ -298,7 +392,7 @@ export async function generateClickHints(page, selector) {
     }
 
     return hints;
-  }, selector);
+  }, selector, OVERLAY_NOTICES_SRC);
 }
 
 /**
